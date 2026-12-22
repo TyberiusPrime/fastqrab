@@ -220,6 +220,12 @@ impl RecordOutputState {
 
     /// Write one block to all configured writers. Ported from the legacy
     /// `output_block_demultiplex` / `output_block_inner` / `output_block_interleaved`.
+    ///
+    /// With more than one writer, each writes from its own (scoped) thread: the
+    /// files may be named pipes read in lockstep by one consumer (an aligner
+    /// reading read1 and read2), and writing them one after the other
+    /// deadlocks as soon as a block exceeds the pipe buffer. Each writer flushes
+    /// its pipe at the end of the block for the same reason.
     pub(crate) fn write_block(
         &mut self,
         block: &FastQBlocksCombined,
@@ -227,31 +233,73 @@ impl RecordOutputState {
     ) -> Result<()> {
         block.sanity_check()?;
         let demultiplexed = matches!(demultiplex_info, OptDemultiplex::Yes(_));
+        let RecordOutputState {
+            segment_writers,
+            interleaved_writers,
+            interleave_order,
+        } = self;
 
-        for (seg_idx, seg_writers) in self.segment_writers.iter_mut().enumerate() {
+        let mut jobs: Vec<(
+            &mut ChunkedRecordWriter,
+            Option<DemultiplexTag>,
+            Option<usize>,
+        )> = Vec::new();
+        for (seg_idx, seg_writers) in segment_writers.iter_mut().enumerate() {
             let Some(seg_writers) = seg_writers else {
                 continue;
             };
             for (tag, writer_opt) in seg_writers.iter_mut() {
                 let Some(writer) = writer_opt else { continue };
                 let target_tag = if demultiplexed { Some(tag) } else { None };
-                write_segment(writer, &block.segments[seg_idx], target_tag, block)?;
+                jobs.push((writer, target_tag, Some(seg_idx)));
             }
         }
-
-        if let Some(interleaved) = &mut self.interleaved_writers {
+        if let Some(interleaved) = interleaved_writers {
             for (tag, writer_opt) in interleaved.iter_mut() {
                 let Some(writer) = writer_opt else { continue };
                 let target_tag = if demultiplexed { Some(tag) } else { None };
-                let blocks_to_interleave: Vec<_> = self
-                    .interleave_order
-                    .iter()
-                    .map(|&i| &block.segments[i])
-                    .collect();
-                write_interleaved(writer, &blocks_to_interleave, target_tag, block)?;
+                jobs.push((writer, target_tag, None));
             }
         }
-        Ok(())
+
+        let interleave_order: &[usize] = interleave_order;
+        let run = |(writer, target_tag, seg_idx): (
+            &mut ChunkedRecordWriter,
+            Option<DemultiplexTag>,
+            Option<usize>,
+        )|
+         -> Result<()> {
+            match seg_idx {
+                Some(seg_idx) => {
+                    write_segment(writer, &block.segments[seg_idx], target_tag, block)?
+                }
+                None => {
+                    let blocks_to_interleave: Vec<_> = interleave_order
+                        .iter()
+                        .map(|&i| &block.segments[i])
+                        .collect();
+                    write_interleaved(writer, &blocks_to_interleave, target_tag, block)?;
+                }
+            }
+            writer.flush_if_fifo()
+        };
+
+        if jobs.len() <= 1 {
+            return jobs.into_iter().try_for_each(&run);
+        }
+        let run = &run;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .into_iter()
+                .map(|job| scope.spawn(move || run(job)))
+                .collect();
+            // join all before reporting, so no writer is left mid-block
+            let results: Vec<Result<()>> = handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect();
+            results.into_iter().collect::<Result<()>>()
+        })
     }
 
     /// Finish (flush + close) every writer. Idempotent: takes each writer out,

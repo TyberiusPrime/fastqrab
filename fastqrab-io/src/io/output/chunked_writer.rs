@@ -66,6 +66,19 @@ impl DataSink {
         DataSink::Stdout(io::stdout())
     }
 
+    /// A file that is a named pipe. Stdout isn't one here: it has a single reader.
+    #[must_use]
+    pub fn is_fifo(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if let DataSink::File { file, .. } = self {
+                return file.metadata().is_ok_and(|m| m.file_type().is_fifo());
+            }
+        }
+        false
+    }
+
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         match self {
@@ -991,6 +1004,8 @@ pub struct ChunkedRecordWriter {
     header: Option<Vec<u8>>,
 
     active: ActiveSink,
+    /// Whether `active` writes into a named pipe (see [`Self::flush_if_fifo`]).
+    active_is_fifo: bool,
     chunk_index: usize,
     digit_count: usize,
     records_in_chunk: usize,
@@ -1051,6 +1066,7 @@ impl ChunkedRecordWriter {
             allow_overwrite,
             header: None,
             active: ActiveSink::Idle,
+            active_is_fifo: false,
             chunk_index: 0,
             digit_count,
             records_in_chunk: 0,
@@ -1088,6 +1104,20 @@ impl ChunkedRecordWriter {
             ActiveSink::Bam(_) | ActiveSink::Idle => {
                 unreachable!("bam should do it's own flushing, Idle should never be flushed")
             }
+        }
+    }
+
+    /// Flush a text sink that writes into a named pipe; a no-op otherwise.
+    ///
+    /// Called at the end of every block when several writers share a block: a
+    /// reader consuming several pipes in lockstep (e.g. an aligner reading read1
+    /// and read2) must see every record of the block, not have its tail stuck in
+    /// our buffers while we block on another pipe. Regular files aren't flushed,
+    /// so compressed output keeps its framing.
+    pub fn flush_if_fifo(&mut self) -> Result<()> {
+        match &mut self.active {
+            ActiveSink::Text(sink) if self.active_is_fifo => Ok(sink.flush()?),
+            _ => Ok(()),
         }
     }
 
@@ -1196,6 +1226,7 @@ impl ChunkedRecordWriter {
             }
             WriteTarget::Stdout => DataSink::stdout(),
         };
+        self.active_is_fifo = sink.is_fifo();
         self.active = match self.format {
             FileFormat::Fastq | FileFormat::Fasta | FileFormat::Text => ActiveSink::Text(
                 TextRecordSink::new(sink, &self.sink_config, self.output_thread_count)?,

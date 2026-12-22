@@ -1,0 +1,12 @@
+# Two output FIFOs read in lockstep by one consumer (like STAR reading read1 +
+# read2): a block per segment is far larger than a pipe buffer, so writing the
+# segments one after the other deadlocks. test.sh generates the input.
+[input]
+    read1 = 'input_read1.fq'
+    read2 = 'input_read2.fq'
+
+[output]
+    prefix = "output"
+
+[[step]]
+    action = "OutputFASTQ"

@@ -2184,6 +2184,21 @@ fn test_cases_x_integration_x_io_x_cut_end_named_pipes_x_named_output_pipe_and_c
 
 #[test]
 
+fn test_cases_x_integration_x_io_x_cut_end_named_pipes_x_paired_lockstep_reader() {
+    println!(
+        "Test case is in: test_cases/integration/io/cut_end_named_pipes/paired_lockstep_reader"
+    );
+    run_test(
+        std::path::Path::new(
+            "../test_cases/integration/io/cut_end_named_pipes/paired_lockstep_reader",
+        ),
+        "input.toml",
+        1,
+    );
+}
+
+#[test]
+
 fn test_cases_x_integration_x_io_x_mixed_input_files() {
     println!("Test case is in: test_cases/integration/io/mixed_input_files");
     run_test(
