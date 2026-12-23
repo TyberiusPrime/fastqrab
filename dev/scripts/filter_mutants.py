@@ -27,6 +27,7 @@ def build_skip_lookup():
     result = subprocess.run(
         ["rg", "-n", "--no-heading", SKIP_PATTERN, "-g", "*.rs"],
         cwd=PROJECT_ROOT,
+        stdin=subprocess.DEVNULL,  # rg would search a pipe instead of the files
         capture_output=True,
         text=True,
     )

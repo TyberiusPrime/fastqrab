@@ -1,60 +1,42 @@
 ---
 weight: 20
 ---
-# Code Coverage
+# Code coverage and mutation testing
 
-## Running coverage
+Both need the tools from the nix dev shell (`nix develop`), and are run from the root of the repository.
 
-```bash
-python3 dev/coverage.py
-```
-
-This prints a line-coverage summary with exclusions applied (see below).
-
-### Other formats
+## Coverage
 
 ```bash
-python3 dev/coverage.py --lcov    # writes coverage.lcov
-python3 dev/coverage.py --html    # writes coverage-html/html/index.html
-python3 dev/coverage.py --json    # writes coverage.json
-python3 dev/coverage.py --all     # all of the above + summary
-python3 dev/coverage.py --open    # --html and open in browser
+cargo testmap run
 ```
 
-The summary, LCOV, and HTML outputs all apply exclusions. HTML is rendered by
-`genhtml` (from the `lcov` package, included in the nix dev shell) from the
-post-processed lcov file; excluded lines appear as uninstrumented (white, not
-red). JSON is generated directly by `cargo-llvm-cov` and does **not** reflect
-exclusion comments.
+[cargo-testmap](https://github.com/TyberiusPrime/cargo-testmap) runs every test on its own, and
+writes an HTML report that says for each line which tests cover it:
+`target/testmap/report/index.html` (or in your `CARGO_TARGET_DIR`).
 
-To disable exclusion processing:
+The index lists the files, worst coverage first. Click on a count (*uncovered*, *unique*, …) to jump
+to the first such line, and press space for the next one.
+
+Useful options:
 
 ```bash
-python3 dev/coverage.py --no-excl
+cargo testmap run -p fastqrab-io               # one crate
+cargo testmap run --filter 'parse_'            # only the tests matching a regex
+cargo testmap run --single-file coverage.html  # the report as one file
 ```
 
-## Excluding lines from coverage
+Lines covered by 10 or more tests count as covered, but don't list their tests.
+Change that with `--threshold`.
 
-Some lines are legitimately unreachable or only reachable in error conditions
-that are impractical to trigger in tests (e.g. `panic!` arms, `Display` impls
-for error types, exhaustive match arms over internal enums). `panic!` /
-`unreachable!` arms are ignored automatically (see [Auto-ignored lines](#auto-ignored-panicunreachable-lines));
-mark everything else with coverage exclusion comments so it doesn't drag down
-the reported percentage.
+### Excluding lines
 
-### Exclude a single line
+Some lines are legitimately unreachable, or only reachable in error conditions that are impractical
+to trigger in tests. Mark them, so they don't count as uncovered:
 
 ```rust
-Err(e) => panic!("internal error: {e}"), // cov:excl-line
-```
+None => return Ok(false), // cov:excl-line
 
-The comment can appear anywhere on the line. (Lines containing `panic!(` or
-`unreachable!(` are already ignored automatically, so the comment is optional
-here — it is shown only to illustrate the syntax.)
-
-### Exclude a block
-
-```rust
 // cov:excl-start
 impl fmt::Display for InternalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -64,28 +46,35 @@ impl fmt::Display for InternalError {
 // cov:excl-stop
 ```
 
-The start and stop lines themselves are also excluded.
+- **Excluded** (`cov:excl-line`, `cov:excl-start` … `cov:excl-stop`): not expected to be covered. If a
+  test does reach the line, the report shows it as *excluded but covered*: the marker is probably wrong.
+  Lines with `unreachable!` are excluded automatically.
+- **Ignored** (`cov:ignore-line`, `cov:ignore-start` … `cov:ignore-stop`): may or may not be covered,
+  for example depending on timing. Lines with `panic!`, `.unwrap()`, `.expect(`, `todo!` and
+  `unimplemented!` are ignored automatically.
 
-### Auto-ignored panic/unreachable lines
+The start and stop lines themselves belong to the region.
 
-Lines containing `panic!(` or `unreachable!(` are recognized automatically
-and removed from coverage statistics — no comment required. They are kept in a
-separate category from explicit exclusions: because such a line may or may not
-be hit depending on which tests run, it is neither counted as covered nor as
-uncovered, and it is never reported as a wrong exclusion. An explicit
-exclusion that *is* nonetheless executed by a test is reported as a wrong
-exclusion (and highlighted in HTML reports) so it can be fixed.
+Use exclusions **sparingly**, and only for code that genuinely cannot be covered. Do **not** exclude code
+just because it is hard to test. If a branch is hard to reach, that is a signal to either write a targeted
+test or reconsider the design.
 
-### When to use exclusions
+## Mutation testing
 
-Use exclusions **sparingly** and only for code that genuinely cannot be covered:
+```bash
+dev/scripts/run_mutants.sh
+```
 
-- `panic!` / `unreachable!` arms that guard against impossible states (handled
-  automatically, no comment needed)
-- Trait impls required by the type system but never exercised at runtime
-  (`Debug`, `Display`, `From` for internal error variants)
-- Exhaustive match arms on internal enums where one variant only exists for
-  forward-compatibility
+[cargo-mutants](https://mutants.rs) changes the code in small ways, and runs the tests on each change.
+A change no test notices is a *missed* mutant: the code is run, but nothing checks what it does.
+Arguments are passed on, for example `-f fastqrab-io/src/io/reads.rs` for a single file, or
+`--shard 1/20` for a part of them.
 
-Do **not** exclude code just because it is hard to test. If a branch is hard to
-reach, that is a signal to either write a targeted test or reconsider the design.
+`mutants.out/missed_filtered.txt` lists the missed mutants, except those you marked:
+
+- `#[mutants::skip]` on a function: it isn't mutated at all.
+- `//mutants::skip` at the end of the line, or alone on the next one: the mutants of that line are
+  filtered from the list. Say why.
+
+It also lists the superfluous `//mutants::skip` comments, whose line has no missed mutant. That is only
+meaningful after a full run.
